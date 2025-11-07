@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Min Receptsamling</title>
+  <meta name="theme-color" content="#F97316" />
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <!-- Tailwind via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React & ReactDOM (UMD) -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <!-- Babel för att kunna skriva JSX direkt i webbläsaren -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <meta name="description" content="Fota, spara, betygsätt och filtrera dina recept. Fungerar offline och kan installeras på mobilen.">
+</head>
+<body class="min-h-screen bg-gradient-to-br from-orange-50 to-red-50 p-4">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    const Icon = ({ children, size=20, className="" }) => (
+      <svg width={size} height={size} viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{children}</svg>
+    );
+    const Camera = (p) => <Icon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3l2-3h8l2 3h3a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></Icon>;
+    const X = (p) => <Icon {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></Icon>;
+    const Star = (p) => <Icon {...p}><polygon points="12 2 15 9 22 9 17 14 19 21 12 17 5 21 7 14 2 9 9 9 12 2"/></Icon>;
+    const Filter = (p) => <Icon {...p}><polygon points="22 3 2 3 10 12 10 19 14 21 14 12 22 3"/></Icon>;
+    const Plus = (p) => <Icon {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></Icon>;
+    const Save = (p) => <Icon {...p}><path d="M19 21H5a2 2 0 0 1-2-2V7l4-4h10l4 4v12a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 17 8 17 3"/></Icon>;
+    const Trash2 = (p) => <Icon {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></Icon>;
+    const ChevronDown = (p) => <Icon {...p}><polyline points="6 9 12 15 18 9"/></Icon>;
+    const Upload = (p) => <Icon {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></Icon>;
+    const Download = (p) => <Icon {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></Icon>;
+
+    const storage = {
+      async get(key) {
+        try {
+          if (window.storage?.get) {
+            const res = await window.storage.get(key);
+            return res?.value ?? null;
+          }
+          return localStorage.getItem(key);
+        } catch {
+          return null;
+        }
+      },
+      async set(key, value) {
+        if (window.storage?.set) return window.storage.set(key, value);
+        localStorage.setItem(key, value);
+      }
+    };
+
+    async function compressImageToDataURL(file, maxW = 1400, quality = 0.85) {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Kunde inte läsa filen'));
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      });
+      const img = new Image();
+      img.src = dataUrl;
+      await new Promise(res => (img.onload = res));
+      const scale = img.width > maxW ? maxW / img.width : 1;
+      if (scale >= 1) return dataUrl;
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    }
+
+    function RecipeApp() {
+      const [recipes, setRecipes] = React.useState([]);
+      const [showAddModal, setShowAddModal] = React.useState(false);
+      const [selectedRecipe, setSelectedRecipe] = React.useState(null);
+      const [filterCategory, setFilterCategory] = React.useState('all');
+      const [filterStatus, setFilterStatus] = React.useState('all');
+      const [sortBy, setSortBy] = React.useState('dateAdded');
+      const [showFilters, setShowFilters] = React.useState(false);
+
+      const categories = ['Kött', 'Fisk', 'Kyckling', 'Vegetariskt', 'Pasta', 'Sallad', 'Soppa', 'Efterrätt', 'Övrigt'];
+
+      React.useEffect(() => {
+        (async () => {
+          const raw = await storage.get('recipes');
+          if (raw) {
+            try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) setRecipes(parsed); } catch {}
+          }
+        })();
+      }, []);
+
+      React.useEffect(() => {
+        (async () => {
+          try { await storage.set('recipes', JSON.stringify(recipes)); } catch (e) { console.error('Kunde inte spara recept:', e); }
+        })();
+      }, [recipes]);
+
+      const openAddWithoutImage = () => {
+        const newRecipe = { id: Date.now(), image: '', name: '', category: 'Övrigt', ingredients: '', cooked: false, rating: 0, notes: '', improvements: '', cookingNotes: '', dateAdded: new Date().toISOString() };
+        setSelectedRecipe(newRecipe); setShowAddModal(true);
+      };
+
+      const handleImageCapture = async (e) => {
+        const file = e.target.files?.[0]; if (!file) return;
+        try {
+          const dataUrl = await compressImageToDataURL(file);
+          const newRecipe = { id: Date.now(), image: dataUrl, name: '', category: 'Övrigt', ingredients: '', cooked: false, rating: 0, notes: '', improvements: '', cookingNotes: '', dateAdded: new Date().toISOString() };
+          setSelectedRecipe(newRecipe); setShowAddModal(true);
+        } catch { alert('Kunde inte läsa/komprimera bilden.'); }
+        finally { e.target.value = ''; }
+      };
+
+      const saveRecipe = () => {
+        if (!selectedRecipe.name?.trim()) { alert('Ange ett namn på receptet'); return; }
+        setRecipes(prev => selectedRecipe.isEditing ? prev.map(r => (r.id === selectedRecipe.id ? { ...selectedRecipe, isEditing: false } : r)) : [...prev, selectedRecipe]);
+        setShowAddModal(false); setSelectedRecipe(null);
+      };
+
+      const deleteRecipe = (id) => {
+        if (confirm('Är du säker på att du vill ta bort detta recept?')) {
+          setRecipes(prev => prev.filter(r => r.id !== id)); setShowAddModal(false); setSelectedRecipe(null);
+        }
+      };
+
+      const editRecipe = (recipe) => { setSelectedRecipe({ ...recipe, isEditing: true }); setShowAddModal(true); };
+      const toggleCooked = (id) => setRecipes(prev => prev.map(r => (r.id === id ? { ...r, cooked: !r.cooked } : r)));
+      const updateRating = (id, rating) => setRecipes(prev => prev.map(r => (r.id === id ? { ...r, rating } : r)));
+
+      const filteredRecipes = recipes
+        .filter(recipe => {
+          const categoryMatch = filterCategory === 'all' || recipe.category === filterCategory;
+          const statusMatch = filterStatus === 'all' || (filterStatus === 'cooked' && recipe.cooked) || (filterStatus === 'notCooked' && !recipe.cooked);
+          return categoryMatch && statusMatch;
+        })
+        .sort((a, b) => {
+          switch (sortBy) {
+            case 'name': return (a.name || '').localeCompare(b.name || '');
+            case 'nameDesc': return (b.name || '').localeCompare(a.name || '');
+            case 'rating': return (b.rating || 0) - (a.rating || 0);
+            case 'ratingAsc': return (a.rating || 0) - (b.rating || 0);
+            case 'dateAdded': return new Date(b.dateAdded) - new Date(a.dateAdded);
+            case 'dateAddedOldest': return new Date(a.dateAdded) - new Date(b.dateAdded);
+            case 'category': return (a.category || '').localeCompare(b.category || '');
+            default: return 0;
+          }
+        });
+
+      return (
+        <div className="max-w-6xl mx-auto pb-10">
+          <div className="sticky top-0 z-40 bg-gradient-to-br from-orange-50 to-red-50/80 backdrop-blur">
+            <div className="bg-white rounded-lg shadow p-4 mb-4">
+              <h1 className="text-2xl md:text-3xl font-bold text-gray-800 mb-3">Min Receptsamling</h1>
+              <div className="flex flex-wrap gap-2 items-center">
+                <button onClick={() => document.getElementById('imageInput').click()} className="flex items-center gap-2 bg-orange-500 text-white px-4 py-2 rounded-lg active:scale-95">
+                  <Plus /> Lägg till (bild)
+                </button>
+                <button onClick={openAddWithoutImage} className="flex items-center gap-2 bg-white border px-4 py-2 rounded-lg active:scale-95">
+                  <Plus /> Lägg till (utan bild)
+                </button>
+                <button onClick={() => setShowFilters(v => !v)} className="flex items-center gap-2 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg">
+                  <Filter /> Filter <ChevronDown className={`transition-transform ${showFilters ? 'rotate-180' : ''}`} />
+                </button>
+                <div className="ml-auto flex items-center gap-2">
+                  <button onClick={() => {
+                    const blob = new Blob([JSON.stringify(recipes, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `recept-${new Date().toISOString().slice(0,10)}.json`; a.click(); URL.revokeObjectURL(url);
+                  }} className="flex items-center gap-2 bg-white border px-3 py-2 rounded-lg">
+                    <Download /> Export
+                  </button>
+                  <button onClick={() => document.getElementById('importInput').click()} className="flex items-center gap-2 bg-white border px-3 py-2 rounded-lg">
+                    <Upload /> Import
+                  </button>
+                </div>
+                <div className="text-gray-600 flex items-center">
+                  <span className="font-semibold">{filteredRecipes.length}</span><span className="ml-1">recept</span>
+                </div>
+              </div>
+              {showFilters && (
+                <div id="filterpanel" className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Kategori</label>
+                    <select value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)} className="w-full p-2 border rounded-lg">
+                      <option value="all">Alla kategorier</option>
+                      {['Kött','Fisk','Kyckling','Vegetariskt','Pasta','Sallad','Soppa','Efterrätt','Övrigt'].map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
+                    <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="w-full p-2 border rounded-lg">
+                      <option value="all">Alla</option>
+                      <option value="cooked">Lagade</option>
+                      <option value="notCooked">Ej lagade</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Sortera efter</label>
+                    <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="w-full p-2 border rounded-lg">
+                      <option value="dateAdded">Senast tillagda</option>
+                      <option value="dateAddedOldest">Äldst tillagda</option>
+                      <option value="name">Namn (A–Ö)</option>
+                      <option value="nameDesc">Namn (Ö–A)</option>
+                      <option value="rating">Högst betyg</option>
+                      <option value="ratingAsc">Lägst betyg</option>
+                      <option value="category">Kategori</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <input id="imageInput" type="file" accept="image/*" capture="environment" onChange={handleImageCapture} className="hidden" />
+          <input id="importInput" type="file" accept="application/json" onChange={(e)=>{
+            const file = e.target.files?.[0];
+            if(!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              try {
+                const data = JSON.parse(reader.result);
+                if (!Array.isArray(data)) throw new Error('Ogiltigt format');
+                const sanitized = data.map(item => ({
+                  id: item.id ?? Date.now() + Math.random(),
+                  image: item.image || '',
+                  name: item.name || '',
+                  category: item.category || 'Övrigt',
+                  ingredients: item.ingredients || '',
+                  cooked: !!item.cooked,
+                  rating: Number(item.rating || 0),
+                  notes: item.notes || '',
+                  improvements: item.improvements || '',
+                  cookingNotes: item.cookingNotes || '',
+                  dateAdded: item.dateAdded || new Date().toISOString()
+                }));
+                setRecipes(sanitized);
+                alert('Import klar!');
+              } catch (err) { alert('Kunde inte importera: ' + err.message); }
+              finally { e.target.value = ''; }
+            };
+            reader.readAsText(file);
+          }} className="hidden" />
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredRecipes.map(recipe => (
+              <div key={recipe.id} className="bg-white rounded-lg shadow-lg overflow-hidden cursor-pointer hover:shadow-xl transition-shadow"
+                   onClick={() => editRecipe(recipe)} role="button" tabIndex={0}
+                   onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && editRecipe(recipe)} aria-label={\`Öppna \${recipe.name || 'Namnlöst recept'}\`}>
+                <div className="relative h-48 bg-gray-200">
+                  {recipe.image ? (
+                    <img src={recipe.image} alt={recipe.name || 'Receptbild'} className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-gray-400">
+                      <Camera className="opacity-60" />
+                    </div>
+                  )}
+                  <div className="absolute top-2 right-2 bg-white/95 backdrop-blur rounded-full px-3 py-1 text-sm font-medium shadow">{recipe.category}</div>
+                </div>
+                <div className="p-4">
+                  <h3 className="font-bold text-lg mb-2">{recipe.name || 'Namnlöst recept'}</h3>
+                  <div className="flex items-center gap-2 mb-2">
+                    <button onClick={(e) => { e.stopPropagation(); toggleCooked(recipe.id); }}
+                            className={\`px-3 py-1 rounded-full text-sm transition \${recipe.cooked ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'}\`}
+                            aria-pressed={recipe.cooked}>
+                      {recipe.cooked ? '✓ Lagad' : 'Ej lagad'}
+                    </button>
+                  </div>
+                  {recipe.cooked && (
+                    <div className="flex gap-1" aria-label="Betyg">
+                      {[1,2,3,4,5].map(star => (
+                        <Star key={star} size={20} onClick={(e) => { e.stopPropagation(); updateRating(recipe.id, star); }}
+                              className={\`cursor-pointer \${star <= (recipe.rating || 0) ? 'fill-yellow-400 text-yellow-400' : 'text-gray-300'}\`} />
+                      ))}
+                    </div>
+                  )}
+                  {recipe.ingredients && (
+                    <p className="text-sm text-gray-600 mt-2 overflow-hidden text-ellipsis whitespace-nowrap" title={recipe.ingredients}>
+                      Innehåller: {recipe.ingredients}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {filteredRecipes.length === 0 && (
+            <div className="text-center py-12 text-gray-500">
+              <Camera size={64} className="mx-auto mb-4 opacity-50" />
+              <p className="text-lg">Inga recept än. Lägg till ditt första recept!</p>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<RecipeApp />);
+
+    // Registrera service worker
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./service-worker.js').catch(console.error);
+      });
+    }
+  </script>
+</body>
+</html>
